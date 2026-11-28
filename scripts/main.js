@@ -574,26 +574,70 @@ function editorMestre(tokenDoc) {
 /* ------------------------------------------------------------------ */
 /* Tooltip ao passar o mouse no token                                  */
 /* ------------------------------------------------------------------ */
+/** Versão compacta para o tooltip: estatísticas em grade, itens só pelo nome. */
+function htmlTooltip(tokenDoc) {
+  const actor = tokenDoc.actor;
+  const stats = getRevealed(tokenDoc).filter(k => CAMPOS[k]).map(k => {
+    const v = CAMPOS[k].get(actor);
+    const curto = { nd: "ND", tipo: "Tipo", defesa: "Defesa", pv: "PV", pm: "PM", fort: "Fort", refl: "Ref", vont: "Von",
+      atributos: "Atrib.", deslocamento: "Desloc.", resistencias: "Resist.", percepcao: "Sentidos" }[k] ?? CAMPOS[k].label;
+    const longo = ["atributos", "resistencias", "percepcao", "tipo"].includes(k);
+    return `<div class="st${longo ? " largo" : ""}"><span class="k">${esc(curto)}</span> <span class="v">${v === undefined ? "?" : esc(v)}</span></div>`;
+  }).join("");
+  const porCat = {};
+  for (const id of getRevItems(tokenDoc)) {
+    const e = buscarEntrada(actor, id);
+    if (e) (porCat[e.cat] ??= []).push(e);
+  }
+  const icones = { ataque: "fa-swords", habilidade: "fa-star", magia: "fa-wand-sparkles", outro: "fa-gem", pericia: "fa-dice-d20" };
+  const titulos = { ataque: "Ataques", habilidade: "Habilidades", magia: "Magias", outro: "Outros", pericia: "Perícias" };
+  const cats = Object.keys(CATEGORIAS).filter(c => porCat[c]).map(c => {
+    const nomes = porCat[c].map(e => {
+      // ataques mostram números (curtos); o resto só o nome
+      const extra = c === "ataque" && e.detalhe ? ` <span class="v">${esc(e.detalhe.split(" — ")[0])}</span>` : "";
+      return `<span class="chip">${esc(e.nome)}${extra}</span>`;
+    }).join("");
+    return `<div class="cat"><div class="ct"><i class="fas ${icones[c]}"></i> ${titulos[c]}</div><div class="chips">${nomes}</div></div>`;
+  }).join("");
+  const notas = getNotas(tokenDoc);
+  return `${stats ? `<div class="stats">${stats}</div>` : ""}${cats}${notas ? `<div class="notas"><b>Notas:</b> ${esc(notas)}</div>` : ""}`;
+}
+
 let tooltip;
 function mostrarTooltip(token, hovered) {
-  tooltip ??= Object.assign(document.createElement("div"), { id: "t20-ident-tooltip" });
-  if (!tooltip.isConnected) {
-    Object.assign(tooltip.style, {
-      position: "fixed", zIndex: 100, pointerEvents: "none", maxWidth: "340px", maxHeight: "60vh", overflow: "hidden",
-      background: "rgba(0,0,0,.85)", color: "#eee", padding: "6px 8px", borderRadius: "5px",
-      border: "1px solid #c9a227", fontSize: "12px", display: "none"
-    });
+  if (!tooltip) {
+    tooltip = Object.assign(document.createElement("div"), { id: "t20-ident-tooltip", className: "t20-ident-tooltip" });
     document.body.appendChild(tooltip);
   }
-  const doc = token.document;
-  const tem = temAlgo(doc);
-  if (!hovered || !tem || !game.settings.get(MOD, "tooltip")) { tooltip.style.display = "none"; return; }
-  tooltip.innerHTML = `<div class="t20-ident-info"><b>${esc(doc.name)}</b>${htmlConhecido(doc)}</div>`;
-  const b = token.bounds ?? { right: token.x + token.w, y: token.y };
-  const pt = canvas.clientCoordinatesFromCanvas({ x: b.right ?? token.x + token.w, y: b.y ?? token.y });
-  tooltip.style.left = `${pt.x + 8}px`;
-  tooltip.style.top = `${pt.y}px`;
+  const doc = token?.document;
+  if (!doc || !hovered || !temAlgo(doc) || !game.settings.get(MOD, "tooltip")) { tooltip.style.display = "none"; return; }
+
+  const n = getRevealed(doc).length + getRevItems(doc).length + (getNotas(doc) ? 3 : 0);
+  tooltip.classList.toggle("grande", n > 10);
+  tooltip.innerHTML = `<div class="titulo">${esc(doc.name)}</div><div class="corpo">${htmlTooltip(doc)}</div>
+    <div class="dica">Alt+I: ver tudo</div>`;
+  tooltip.style.visibility = "hidden";
   tooltip.style.display = "block";
+
+  // Posiciona ao lado do token, sem sair da tela (vira para a esquerda/ajusta a altura).
+  const m = 8;
+  const b = token.bounds ?? { x: token.x, y: token.y, right: token.x + token.w, bottom: token.y + token.h };
+  const dir = canvas.clientCoordinatesFromCanvas({ x: b.right ?? b.x + b.width, y: b.y });
+  const esq = canvas.clientCoordinatesFromCanvas({ x: b.x, y: b.y });
+  const r = tooltip.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight;
+  let left = dir.x + m;
+  if (left + r.width > vw - m) left = esq.x - r.width - m;
+  left = Math.max(m, Math.min(left, vw - r.width - m));
+  let top = Math.max(m, Math.min(dir.y, vh - r.height - m));
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
+  // A dica só aparece quando o conteúdo foi cortado.
+  const corpo = tooltip.querySelector(".corpo");
+  const cortado = corpo.scrollHeight > corpo.clientHeight + 2;
+  corpo.classList.toggle("cortado", cortado);
+  tooltip.querySelector(".dica").style.display = cortado ? "block" : "none";
+  tooltip.style.visibility = "visible";
 }
 
 /* ------------------------------------------------------------------ */
@@ -619,7 +663,7 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
-  game.modules.get(MOD).api = { identificar, verInformacoes, editorMestre, CAMPOS, CATEGORIAS, entradasCategoria };
+  game.modules.get(MOD).api = { identificar, verInformacoes, editorMestre, CAMPOS, CATEGORIAS, entradasCategoria, htmlTooltip };
   game.socket.on(SOCKET, data => {
     if (data?.type === "revelar" && isResponsibleGM()) aplicarRevelacao(data);
   });
