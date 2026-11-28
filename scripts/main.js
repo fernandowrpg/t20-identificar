@@ -26,9 +26,21 @@ const recurso = (a, base) => {
   return m !== undefined ? `${v ?? "?"} / ${m}` : `${v}`;
 };
 const pericia = (a, key) => {
-  const v = first(a, [`system.pericias.${key}.value`, `system.pericias.${key}.mod`, `system.pericias.${key}.total`]);
-  return v === undefined ? undefined : (Number(v) >= 0 ? `+${v}` : `${v}`);
+  const raw = gp(a, `system.pericias.${key}`);
+  if (raw === undefined) return undefined;
+  const v = perVal(raw);
+  return v >= 0 ? `+${v}` : `${v}`;
 };
+const num = v => {
+  if (v === null || v === undefined) return NaN;
+  if (typeof v !== "object") return Number(v);
+  for (const k of ["value", "total", "base"]) if (v[k] !== undefined && v[k] !== null && !Number.isNaN(Number(v[k])) && Number(v[k]) !== 0) return Number(v[k]);
+  return 0;
+};
+const TIPOS_CRIATURA = { ani: "Animal", con: "Construto", esp: "Espírito", hum: "Humanoide", mon: "Monstro", mor: "Morto-vivo" };
+const TAMANHOS = { min: "Minúsculo", peq: "Pequeno", med: "Médio", gra: "Grande", eno: "Enorme", col: "Colossal" };
+const SENTIDOS = { escuro: "visão no escuro", penumbra: "visão na penumbra", cegas: "percepção às cegas", faro: "faro" };
+const perVal = v => (v && typeof v === "object") ? (Number(v.value) || Number(v.outros) || 0) : (Number(v) || 0);
 const ATRIBUTOS = { for: "For", des: "Des", con: "Con", int: "Int", sab: "Sab", car: "Car" };
 
 const CAMPOS = {
@@ -36,9 +48,14 @@ const CAMPOS = {
   tipo:        { label: "Tipo / Tamanho", get: a => {
                    const t = first(a, ["system.detalhes.tipo", "system.detalhes.type", "system.tipo"]);
                    const s = first(a, ["system.tracos.tamanho", "system.attributes.tamanho", "system.detalhes.tamanho"]);
-                   return [t, s].filter(Boolean).join(" · ") || undefined;
+                   return [TIPOS_CRIATURA[t] ?? t, TAMANHOS[s] ?? s].filter(Boolean).join(" · ") || undefined;
                  } },
-  defesa:      { label: "Defesa", get: a => first(a, ["system.attributes.defesa.value", "system.attributes.defesa.total", "system.defesa.value"]) },
+  defesa:      { label: "Defesa", get: a => {
+                   const d = first(a, ["system.attributes.defesa", "system.defesa"]);
+                   if (d === undefined || typeof d !== "object") return d;
+                   const v = Number(d.value ?? d.total) || 0, b = Number(d.base) || 0;
+                   return Math.max(v, b) || undefined;
+                 } },
   pv:          { label: "Pontos de Vida", get: a => recurso(a, "system.attributes.pv") },
   pm:          { label: "Pontos de Mana", get: a => recurso(a, "system.attributes.pm") },
   fort:        { label: "Fortitude", get: a => pericia(a, "fort") },
@@ -46,7 +63,8 @@ const CAMPOS = {
   vont:        { label: "Vontade", get: a => pericia(a, "vont") },
   atributos:   { label: "Atributos", get: a => {
                    const out = Object.entries(ATRIBUTOS).map(([k, l]) => {
-                     const v = first(a, [`system.atributos.${k}.value`, `system.atributos.${k}.mod`]);
+                     const at = gp(a, `system.atributos.${k}`);
+                     const v = at === undefined ? undefined : (typeof at === "object" ? (Number(at.value) || Number(at.base) || 0) : at);
                      return v === undefined ? null : `${l} ${Number(v) >= 0 ? "+" : ""}${v}`;
                    }).filter(Boolean);
                    return out.length ? out.join(", ") : undefined;
@@ -56,24 +74,42 @@ const CAMPOS = {
                    if (m === undefined) return undefined;
                    if (typeof m !== "object") return m;
                    const nomes = { walk: "", burrow: "escavar", climb: "escalar", fly: "voo", swim: "natação" };
-                   const parts = Object.entries(m).filter(([k, v]) => k in nomes && Number(v) > 0)
-                     .map(([k, v]) => `${nomes[k] ? nomes[k] + " " : ""}${v}${m.unit ? m.unit : "m"}`);
+                   const parts = Object.entries(m).filter(([k]) => k in nomes)
+                     .map(([k, v]) => [k, num(v)]).filter(([, v]) => v > 0)
+                     .map(([k, v]) => `${nomes[k] ? nomes[k] + " " : ""}${v}${m.unit || "m"}`);
+                   if (m.hover) parts.push("pairar");
                    return parts.join(", ") || undefined;
                  } },
   resistencias:{ label: "Resistências / RD / Imunidades", get: a => {
-                   const r = first(a, ["system.tracos.resistencias", "system.tracos.rd", "system.attributes.rd"]);
-                   if (r === undefined) return undefined;
-                   if (typeof r !== "object") return r;
-                   const parts = Object.entries(r).map(([k, v]) => {
-                     const val = typeof v === "object" ? (v.value ?? v.total ?? "") : v;
-                     return val ? `${k} ${val}` : null;
-                   }).filter(Boolean);
-                   return parts.join(", ") || undefined;
+                   const partes = [];
+                   const txt = first(a, ["system.detalhes.resistencias"]);
+                   if (typeof txt === "string" && txt.trim()) partes.push(txt.trim());
+                   const r = first(a, ["system.tracos.resistencias"]);
+                   if (r && typeof r === "object") {
+                     const imu = [], vul = [], rd = [];
+                     for (const [k, v] of Object.entries(r)) {
+                       if (typeof v !== "object") continue;
+                       const nome = k === "dano" ? "geral" : k;
+                       if (v.imunidade) imu.push(nome);
+                       if (v.vulnerabilidade) vul.push(nome);
+                       const val = num(v);
+                       if (val > 0) rd.push(`${nome} ${val}`);
+                     }
+                     if (imu.length) partes.push(`Imune: ${imu.join(", ")}`);
+                     if (vul.length) partes.push(`Vulnerável: ${vul.join(", ")}`);
+                     if (rd.length && !txt) partes.push(`RD: ${rd.join(", ")}`);
+                   }
+                   return partes.join(" · ") || undefined;
                  } },
   percepcao:   { label: "Percepção / Sentidos", get: a => {
                    const p = pericia(a, "perc");
-                   const s = first(a, ["system.tracos.sentidos", "system.detalhes.sentidos"]);
-                   return [p ? `Percepção ${p}` : null, typeof s === "string" ? s : null].filter(Boolean).join(" · ") || undefined;
+                   const s = first(a, ["system.attributes.sentidos", "system.tracos.sentidos", "system.detalhes.sentidos"]);
+                   let sent = null;
+                   if (typeof s === "string") sent = s;
+                   else if (s && typeof s === "object") {
+                     sent = [...(s.value ?? []).map(x => SENTIDOS[x] ?? x), s.custom].filter(Boolean).join(", ") || null;
+                   }
+                   return [p ? `Percepção ${p}` : null, sent].filter(Boolean).join(" · ") || undefined;
                  } }
 };
 
@@ -116,24 +152,59 @@ const NOMES_PERICIA = {
 const PERICIAS_FIXAS = ["fort", "refl", "vont", "perc"]; // já são campos próprios
 
 const textoLimpo = (html, max = 400) => {
-  const t = String(html ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  const t = String(html ?? "")
+    .replace(/<section[^>]*class="[^"]*secret[^"]*"[^>]*>[\s\S]*?<\/section>/gi, " ") // nunca mostrar segredos do mestre
+    .replace(/@\w+\[[^\]]*\]\{([^}]*)\}/g, "$1")   // @UUID[...]{Nome} -> Nome
+    .replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
   return t.length > max ? t.slice(0, max) + "…" : t;
 };
 const descricaoItem = item => textoLimpo(first(item, ["system.description.value", "system.descricao.value", "system.description", "system.descricao"]));
 
-function detalheArma(item) {
-  const partes = [];
-  const atq = first(item, ["system.ataque.bonus", "system.atkBonus", "system.ataque", "system.attack.bonus"]);
-  if (atq !== undefined && typeof atq !== "object") partes.push(`Ataque ${Number(atq) >= 0 ? "+" : ""}${atq}`);
-  const dano = first(item, ["system.dano", "system.damage.parts", "system.rolls"]);
-  if (typeof dano === "string") partes.push(`Dano ${dano}`);
-  else if (Array.isArray(dano)) {
-    const d = dano.flatMap(p => (Array.isArray(p) ? [p.filter(Boolean).join(" ")] : p?.parts ? p.parts.map(x => (Array.isArray(x) ? x.join(" ") : x)) : [p?.formula ?? p])).filter(x => typeof x === "string" && x);
-    if (d.length) partes.push(`Dano ${d.join(" + ")}`);
+/** Soma as partes de uma rolagem T20: números e chaves de perícia/atributo viram bônus. */
+function bonusDeParts(actor, parts) {
+  let bonus = 0, dados = [];
+  for (const p of parts ?? []) {
+    const f = String(Array.isArray(p) ? p[0] : p ?? "").trim();
+    if (!f || /^1d20$/i.test(f)) continue;
+    if (/^[+-]?\d+$/.test(f)) bonus += Number(f);
+    else if (gp(actor, `system.pericias.${f}`) !== undefined) bonus += perVal(gp(actor, `system.pericias.${f}`));
+    else if (gp(actor, `system.atributos.${f}`) !== undefined) { const at = gp(actor, `system.atributos.${f}`); bonus += Number(at?.value) || Number(at?.base) || 0; }
+    else dados.push(f);
   }
-  const crit = first(item, ["system.criticoM", "system.critico"]);
+  return { bonus, dados };
+}
+
+function ataqueEscrito(actor, nome) {
+  const txt = [gp(actor, "system.detalhes.ataquescac"), gp(actor, "system.detalhes.ataquesad")].filter(Boolean).join(", ");
+  const nomeRe = nome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = txt.match(new RegExp(nomeRe + "[^+\\-\\d(]*([+-]\\d+)", "i"));
+  return m ? Number(m[1]) : null;
+}
+
+function detalheArma(item) {
+  const actor = item.actor ?? item.parent;
+  const partes = [];
+  const rolls = gp(item, "system.rolls");
+  if (Array.isArray(rolls) && rolls.length) {
+    for (const r of rolls) {
+      if (r.type === "ataque") {
+        const escrito = ataqueEscrito(actor, item.name);
+        const bonus = escrito ?? bonusDeParts(actor, r.parts).bonus;
+        partes.push(`Ataque ${bonus >= 0 ? "+" : ""}${bonus}`);
+      } else if (r.type === "dano") {
+        const d = (r.parts ?? []).map(p => (Array.isArray(p) ? [p[0], p[1]].filter(Boolean).join(" ") : p)).filter(Boolean);
+        if (d.length) partes.push(`Dano ${d.join(" + ")}`);
+      }
+    }
+  } else {
+    const dano = first(item, ["system.dano", "system.damage.parts"]);
+    if (typeof dano === "string") partes.push(`Dano ${dano}`);
+  }
+  const crit = first(item, ["system.criticoM"]);
   const critX = first(item, ["system.criticoX"]);
-  if (crit !== undefined && typeof crit !== "object") partes.push(`Crítico ${crit}${critX ? "/x" + critX : ""}`);
+  if (crit !== undefined) partes.push(`Crítico ${crit < 20 ? crit + "+" : crit}/x${critX ?? 2}`);
+  const alc = first(item, ["system.alcance"]);
+  if (alc && alc !== "none") partes.push(`Alcance ${alc}`);
   return partes.join(" · ");
 }
 
@@ -153,10 +224,10 @@ function entradasCategoria(actor, cat) {
     const per = gp(actor, "system.pericias") ?? {};
     return Object.entries(per)
       .filter(([k]) => !PERICIAS_FIXAS.includes(k))
-      .map(([k, v]) => ({ k, val: Number(typeof v === "object" ? (v.value ?? v.mod ?? v.total) : v), label: v?.label }))
+      .map(([k, v]) => ({ k, val: perVal(v), label: v?.label }))
       .filter(p => !Number.isNaN(p.val) && p.val !== 0)
       .sort((a, b) => b.val - a.val)
-      .map(p => ({ id: `per:${p.k}`, nome: `${p.label ?? NOMES_PERICIA[p.k] ?? p.k} ${p.val >= 0 ? "+" : ""}${p.val}`, detalhe: "" }));
+      .map(p => ({ id: `per:${p.k}`, nome: `${p.label || NOMES_PERICIA[p.k] || NOMES_PERICIA[p.k.slice(0, 3) + "c"] || p.k} ${p.val >= 0 ? "+" : ""}${p.val}`, detalhe: "" }));
   }
   return actor.items.filter(c.filtro).map(i => ({
     id: i.id,
@@ -192,7 +263,7 @@ async function identificar() {
 
   const nd = parseND(CAMPOS.nd.get(alvoActor));
   const cd = 15 + nd;
-  const bonus = Number(first(actor, ["system.pericias.mist.value", "system.pericias.mist.mod", "system.pericias.mist.total"]) ?? 0);
+  const bonus = perVal(gp(actor, "system.pericias.mist"));
 
   const roll = await new Roll(`1d20 + ${bonus}`).evaluate();
   const total = roll.total;
@@ -494,7 +565,7 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
-  game.modules.get(MOD).api = { identificar, verInformacoes, editorMestre, CAMPOS, CATEGORIAS };
+  game.modules.get(MOD).api = { identificar, verInformacoes, editorMestre, CAMPOS, CATEGORIAS, entradasCategoria };
   game.socket.on(SOCKET, data => {
     if (data?.type === "revelar" && isResponsibleGM()) aplicarRevelacao(data);
   });
