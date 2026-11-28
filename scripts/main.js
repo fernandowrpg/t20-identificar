@@ -253,6 +253,47 @@ function isResponsibleGM() {
 /* ------------------------------------------------------------------ */
 /* Teste de identificação                                              */
 /* ------------------------------------------------------------------ */
+/**
+ * Abre a caixa de rolagem de perícia do próprio sistema Tormenta20 (com poderes,
+ * bônus, gasto de PM etc.) e devolve o total, ou null se o jogador cancelar.
+ */
+async function rolarMisticismo(actor, nomeAlvo) {
+  if (typeof actor.rollPericia !== "function") {
+    const roll = await new Roll(`1d20 + ${perVal(gp(actor, "system.pericias.mist"))}`).evaluate();
+    await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: `Misticismo (Identificar ${esc(nomeAlvo)})` });
+    return roll.total;
+  }
+  const totalDe = x => {
+    if (typeof x === "number") return x;
+    const t = x?.total ?? x?.roll?.total ?? x?.rolls?.[0]?.total ?? (Array.isArray(x) ? x[0]?.total : undefined);
+    return typeof t === "number" ? t : null;
+  };
+  return new Promise(resolve => {
+    let feito = false;
+    const fim = v => {
+      if (feito) return;
+      feito = true;
+      Hooks.off("createChatMessage", hookId);
+      clearTimeout(timer);
+      resolve(v);
+    };
+    // Captura a mensagem de rolagem que o sistema cria após a caixa ser confirmada.
+    const hookId = Hooks.on("createChatMessage", msg => {
+      const autor = msg.author?.id ?? msg.user?.id ?? msg.user;
+      if (autor !== game.user.id || !msg.rolls?.length) return;
+      if (msg.speaker?.actor && msg.speaker.actor !== actor.id) return;
+      // Só aceita a rolagem de Misticismo (evita capturar outra rolagem se a caixa for cancelada).
+      const texto = `${msg.flavor ?? ""} ${msg.content ?? ""} ${JSON.stringify(msg.flags?.tormenta20 ?? {})}`.toLowerCase();
+      if (!texto.includes("misticismo") && !texto.includes("mist")) return;
+      fim(msg.rolls[0].total);
+    });
+    const timer = setTimeout(() => fim(null), 2 * 60 * 1000);
+    Promise.resolve(actor.rollPericia("mist", { message: true }))
+      .then(ret => { const t = totalDe(ret); if (t !== null) fim(t); else if (ret === null || ret === false) fim(null); })
+      .catch(err => { console.error(MOD, err); fim(null); });
+  });
+}
+
 async function identificar() {
   const target = game.user.targets.first();
   if (!target) return ui.notifications.warn("Selecione um alvo (target) para identificar.");
@@ -263,10 +304,8 @@ async function identificar() {
 
   const nd = parseND(CAMPOS.nd.get(alvoActor));
   const cd = 15 + nd;
-  const bonus = perVal(gp(actor, "system.pericias.mist"));
-
-  const roll = await new Roll(`1d20 + ${bonus}`).evaluate();
-  const total = roll.total;
+  const total = await rolarMisticismo(actor, target.name);
+  if (total === null) return; // caixa fechada/cancelada
   const diff = total - cd;
   const perguntas = diff >= 0 ? 1 + Math.floor(diff / 5) : 0;
   const falhaGrave = diff <= -5;
@@ -280,9 +319,9 @@ async function identificar() {
     ? `<button type="button" data-t20-ident-escolher>Escolher informações</button>`
     : "";
 
-  const rollMsg = await roll.toMessage({
+  const rollMsg = await ChatMessage.create({
     speaker: ChatMessage.getSpeaker({ actor }),
-    flavor: `<div class="t20-ident-chat">
+    content: `<div class="t20-ident-chat">
       <h3>Identificar Criatura: ${esc(target.name)}</h3>
       <div>Misticismo${mostrarCD ? ` vs CD ${cd}` : ""}</div>
       ${resultado}
