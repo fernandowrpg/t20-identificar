@@ -96,6 +96,83 @@ const toEl = html => (html instanceof HTMLElement ? html : html?.[0]);
 
 const getRevealed = tokenDoc => tokenDoc?.getFlag(MOD, "revealed") ?? [];
 const getNotas = tokenDoc => tokenDoc?.getFlag(MOD, "notas") ?? "";
+const getRevItems = tokenDoc => tokenDoc?.getFlag(MOD, "revealedItems") ?? [];
+
+/* ------------------------------------------------------------------ */
+/* Categorias de itens/habilidades da ameaça.                          */
+/* O jogador escolhe só a CATEGORIA (sem ver a lista); o módulo revela */
+/* o próximo item ainda não revelado daquela categoria.                */
+/* ------------------------------------------------------------------ */
+const TIPOS_ATAQUE = ["arma", "ataque", "weapon", "attack"];
+const TIPOS_HABILIDADE = ["poder", "habilidade", "feat", "feature", "ability"];
+const TIPOS_MAGIA = ["magia", "spell"];
+const NOMES_PERICIA = {
+  acro: "Acrobacia", ades: "Adestramento", atle: "Atletismo", atua: "Atuação", cava: "Cavalgar", conh: "Conhecimento",
+  cura: "Cura", dipl: "Diplomacia", enga: "Enganação", fort: "Fortitude", furt: "Furtividade", guer: "Guerra",
+  inic: "Iniciativa", inti: "Intimidação", intu: "Intuição", inve: "Investigação", joga: "Jogatina", ladi: "Ladinagem",
+  luta: "Luta", mist: "Misticismo", nobr: "Nobreza", ofic: "Ofício", perc: "Percepção", pilo: "Pilotagem",
+  pont: "Pontaria", refl: "Reflexos", reli: "Religião", sobr: "Sobrevivência", vont: "Vontade"
+};
+const PERICIAS_FIXAS = ["fort", "refl", "vont", "perc"]; // já são campos próprios
+
+const textoLimpo = (html, max = 400) => {
+  const t = String(html ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max) + "…" : t;
+};
+const descricaoItem = item => textoLimpo(first(item, ["system.description.value", "system.descricao.value", "system.description", "system.descricao"]));
+
+function detalheArma(item) {
+  const partes = [];
+  const atq = first(item, ["system.ataque.bonus", "system.atkBonus", "system.ataque", "system.attack.bonus"]);
+  if (atq !== undefined && typeof atq !== "object") partes.push(`Ataque ${Number(atq) >= 0 ? "+" : ""}${atq}`);
+  const dano = first(item, ["system.dano", "system.damage.parts", "system.rolls"]);
+  if (typeof dano === "string") partes.push(`Dano ${dano}`);
+  else if (Array.isArray(dano)) {
+    const d = dano.flatMap(p => (Array.isArray(p) ? [p.filter(Boolean).join(" ")] : p?.parts ? p.parts.map(x => (Array.isArray(x) ? x.join(" ") : x)) : [p?.formula ?? p])).filter(x => typeof x === "string" && x);
+    if (d.length) partes.push(`Dano ${d.join(" + ")}`);
+  }
+  const crit = first(item, ["system.criticoM", "system.critico"]);
+  const critX = first(item, ["system.criticoX"]);
+  if (crit !== undefined && typeof crit !== "object") partes.push(`Crítico ${crit}${critX ? "/x" + critX : ""}`);
+  return partes.join(" · ");
+}
+
+const CATEGORIAS = {
+  ataque:     { label: "Um ataque", filtro: i => TIPOS_ATAQUE.includes(i.type) },
+  habilidade: { label: "Uma habilidade / poder", filtro: i => TIPOS_HABILIDADE.includes(i.type) },
+  magia:      { label: "Uma magia", filtro: i => TIPOS_MAGIA.includes(i.type) },
+  outro:      { label: "Outra característica (equipamento, item...)", filtro: i => ![...TIPOS_ATAQUE, ...TIPOS_HABILIDADE, ...TIPOS_MAGIA].includes(i.type) },
+  pericia:    { label: "Uma perícia", pericia: true }
+};
+
+/** Lista de entradas reveláveis de uma categoria: {id, nome, detalhe} */
+function entradasCategoria(actor, cat) {
+  if (!actor) return [];
+  const c = CATEGORIAS[cat];
+  if (c.pericia) {
+    const per = gp(actor, "system.pericias") ?? {};
+    return Object.entries(per)
+      .filter(([k]) => !PERICIAS_FIXAS.includes(k))
+      .map(([k, v]) => ({ k, val: Number(typeof v === "object" ? (v.value ?? v.mod ?? v.total) : v), label: v?.label }))
+      .filter(p => !Number.isNaN(p.val) && p.val !== 0)
+      .sort((a, b) => b.val - a.val)
+      .map(p => ({ id: `per:${p.k}`, nome: `${p.label ?? NOMES_PERICIA[p.k] ?? p.k} ${p.val >= 0 ? "+" : ""}${p.val}`, detalhe: "" }));
+  }
+  return actor.items.filter(c.filtro).map(i => ({
+    id: i.id,
+    nome: i.name,
+    detalhe: [TIPOS_ATAQUE.includes(i.type) ? detalheArma(i) : "", descricaoItem(i)].filter(Boolean).join(" — ")
+  }));
+}
+
+function buscarEntrada(actor, id) {
+  for (const cat of Object.keys(CATEGORIAS)) {
+    const e = entradasCategoria(actor, cat).find(x => x.id === id);
+    if (e) return { ...e, cat };
+  }
+  return null;
+}
+const htmlEntrada = e => `<li><b>${esc(e.nome)}</b>${e.detalhe ? `<br><small>${esc(e.detalhe)}</small>` : ""}</li>`;
 
 function isResponsibleGM() {
   const gm = game.users.activeGM ?? game.users.find(u => u.isGM && u.active);
@@ -165,13 +242,25 @@ function abrirEscolha(tokenDoc, perguntas, message) {
   const checks = Object.entries(CAMPOS).map(([k, c]) => `
     <label><input type="checkbox" name="${k}" ${jaReveladas.has(k) ? "checked disabled" : ""}> ${c.label}${jaReveladas.has(k) ? " <i>(já conhecida)</i>" : ""}</label>`).join("");
 
+  const cats = Object.entries(CATEGORIAS).map(([k, c]) => `
+    <label>${c.label}: <input type="number" name="cat:${k}" value="0" min="0" max="${perguntas}" step="1" style="width:4em"></label>`).join("");
+
   const content = `<form class="t20-ident-form">
     <p>Você pode fazer <b>${perguntas}</b> pergunta(s) sobre <b>${esc(tokenDoc.name)}</b>.</p>
     <div class="t20-ident-count">Escolhidas: <span>0</span> / ${perguntas}</div>
+    <h4>Estatísticas</h4>
     <div class="t20-ident-grid">${checks}</div>
+    <h4>Habilidades da criatura</h4>
+    <div class="t20-ident-grid">${cats}</div>
     <label><input type="checkbox" name="__livre"> Pergunta livre ao mestre (conta como 1):</label>
     <textarea name="livreTexto" placeholder="Ex.: Ela é vulnerável a fogo?"></textarea>
   </form>`;
+
+  const contar = el => {
+    const checks = el.querySelectorAll("input[type=checkbox]:checked:not(:disabled)").length;
+    const nums = [...el.querySelectorAll("input[type=number]")].reduce((s, i) => s + Math.max(0, parseInt(i.value) || 0), 0);
+    return checks + nums;
+  };
 
   new Dialog({
     title: `Identificar: ${tokenDoc.name}`,
@@ -182,12 +271,17 @@ function abrirEscolha(tokenDoc, perguntas, message) {
         label: "Revelar",
         callback: async html => {
           const el = toEl(html);
+          if (contar(el) > perguntas) return ui.notifications.error("Perguntas demais selecionadas.");
           const keys = [...el.querySelectorAll("input[type=checkbox]:checked:not(:disabled)")]
             .map(i => i.name).filter(n => n !== "__livre");
+          const cats = {};
+          el.querySelectorAll("input[type=number]").forEach(i => {
+            const n = Math.max(0, parseInt(i.value) || 0);
+            if (n) cats[i.name.slice(4)] = n;
+          });
           const livre = el.querySelector("input[name=__livre]").checked;
           const livreTexto = el.querySelector("textarea[name=livreTexto]").value.trim();
-          if (keys.length + (livre ? 1 : 0) > perguntas) return ui.notifications.error("Perguntas demais selecionadas.");
-          enviarRevelacao({ tokenUuid: tokenDoc.uuid, keys, livre: livre ? (livreTexto || "(sem texto)") : null, userId: game.user.id });
+          enviarRevelacao({ tokenUuid: tokenDoc.uuid, keys, cats, livre: livre ? (livreTexto || "(sem texto)") : null, userId: game.user.id });
           if (message?.isOwner) await message.setFlag(MOD, "usado", true);
         }
       },
@@ -198,20 +292,23 @@ function abrirEscolha(tokenDoc, perguntas, message) {
       const el = toEl(html);
       const counter = el.querySelector(".t20-ident-count");
       const update = () => {
-        const n = el.querySelectorAll("input[type=checkbox]:checked:not(:disabled)").length;
+        const n = contar(el);
         counter.querySelector("span").textContent = n;
         counter.classList.toggle("over", n > perguntas);
         el.querySelectorAll("input[type=checkbox]:not(:checked):not(:disabled)")
           .forEach(i => { i.closest("label").style.opacity = n >= perguntas ? .5 : 1; });
       };
-      el.querySelectorAll("input[type=checkbox]").forEach(i => i.addEventListener("change", ev => {
-        const n = el.querySelectorAll("input[type=checkbox]:checked:not(:disabled)").length;
-        if (n > perguntas) { ev.target.checked = false; ui.notifications.warn(`Máximo de ${perguntas} pergunta(s).`); }
+      el.querySelectorAll("input").forEach(i => i.addEventListener("change", ev => {
+        if (contar(el) > perguntas) {
+          if (ev.target.type === "checkbox") ev.target.checked = false;
+          else ev.target.value = Math.max(0, (parseInt(ev.target.value) || 0) - (contar(el) - perguntas));
+          ui.notifications.warn(`Máximo de ${perguntas} pergunta(s).`);
+        }
         update();
       }));
       update();
     }
-  }, { width: 460 }).render(true);
+  }, { width: 500 }).render(true);
 }
 
 /* ------------------------------------------------------------------ */
@@ -223,24 +320,42 @@ function enviarRevelacao(data) {
   game.socket.emit(SOCKET, { type: "revelar", ...data });
 }
 
-async function aplicarRevelacao({ tokenUuid, keys = [], livre = null, userId, notas, substituir = false }) {
+async function aplicarRevelacao({ tokenUuid, keys = [], cats = {}, items, livre = null, userId, notas, substituir = false }) {
   const tokenDoc = await fromUuid(tokenUuid);
   if (!tokenDoc) return;
+  const actor = tokenDoc.actor;
   const antes = getRevealed(tokenDoc);
+  const antesItems = getRevItems(tokenDoc);
   const novas = substituir ? keys : [...new Set([...antes, ...keys])];
-  const update = { [`flags.${MOD}.revealed`]: novas };
+
+  // Itens: o mestre define a lista inteira; o jogador pede por categoria.
+  let novosItems = substituir && items ? [...items] : [...antesItems];
+  const semMais = [];
+  for (const [cat, n] of Object.entries(cats)) {
+    if (!CATEGORIAS[cat]) continue;
+    const pendentes = entradasCategoria(actor, cat).filter(e => !novosItems.includes(e.id));
+    novosItems.push(...pendentes.slice(0, n).map(e => e.id));
+    if (pendentes.length < n) semMais.push(CATEGORIAS[cat].label.toLowerCase());
+  }
+
+  const notasAntes = getNotas(tokenDoc);
+  const update = { [`flags.${MOD}.revealed`]: novas, [`flags.${MOD}.revealedItems`]: novosItems };
   if (notas !== undefined) update[`flags.${MOD}.notas`] = notas;
   await tokenDoc.update(update);
 
   const adicionadas = novas.filter(k => !antes.includes(k));
+  const itensNovos = novosItems.filter(id => !antesItems.includes(id)).map(id => buscarEntrada(actor, id)).filter(Boolean);
   const user = game.users.get(userId);
-  if (adicionadas.length || (notas !== undefined && notas !== getNotas(tokenDoc))) {
-    const linhas = adicionadas.map(k => `<tr><th>${CAMPOS[k].label}</th><td>${fmt(CAMPOS[k].get(tokenDoc.actor))}</td></tr>`).join("");
+  const notasMudaram = notas !== undefined && notas !== notasAntes;
+  if (adicionadas.length || itensNovos.length || notasMudaram || semMais.length) {
+    const linhas = adicionadas.map(k => `<tr><th>${CAMPOS[k].label}</th><td>${fmt(CAMPOS[k].get(actor))}</td></tr>`).join("");
     await ChatMessage.create({
       speaker: { alias: "Identificar Criatura" },
       content: `<div class="t20-ident-chat t20-ident-info"><h3>${esc(tokenDoc.name)}</h3>
         ${linhas ? `<table>${linhas}</table>` : ""}
-        ${notas ? `<p><b>Notas do mestre:</b> ${esc(notas)}</p>` : ""}
+        ${itensNovos.length ? `<ul>${itensNovos.map(htmlEntrada).join("")}</ul>` : ""}
+        ${semMais.length ? `<p class="vazio">Não há mais nada a descobrir em: ${esc(semMais.join(", "))}.</p>` : ""}
+        ${notasMudaram && notas ? `<p><b>Notas do mestre:</b> ${esc(notas)}</p>` : ""}
         <button type="button" data-t20-ident-ver="${tokenUuid}">Ver tudo que se sabe</button></div>`
     });
   }
@@ -257,12 +372,23 @@ async function aplicarRevelacao({ tokenUuid, keys = [], livre = null, userId, no
 /* ------------------------------------------------------------------ */
 /* Visualizar informações conhecidas (todos)                           */
 /* ------------------------------------------------------------------ */
+function temAlgo(tokenDoc) {
+  return getRevealed(tokenDoc).length || getRevItems(tokenDoc).length || getNotas(tokenDoc);
+}
+
 function htmlConhecido(tokenDoc) {
-  const rev = getRevealed(tokenDoc);
+  if (!temAlgo(tokenDoc)) return `<p class="vazio">Nada se sabe sobre esta criatura ainda.</p>`;
+  const actor = tokenDoc.actor;
   const notas = getNotas(tokenDoc);
-  if (!rev.length && !notas) return `<p class="vazio">Nada se sabe sobre esta criatura ainda.</p>`;
-  const linhas = rev.filter(k => CAMPOS[k]).map(k => `<tr><th>${CAMPOS[k].label}</th><td>${fmt(CAMPOS[k].get(tokenDoc.actor))}</td></tr>`).join("");
-  return `<table>${linhas}</table>${notas ? `<p><b>Notas:</b> ${esc(notas)}</p>` : ""}`;
+  const linhas = getRevealed(tokenDoc).filter(k => CAMPOS[k]).map(k => `<tr><th>${CAMPOS[k].label}</th><td>${fmt(CAMPOS[k].get(actor))}</td></tr>`).join("");
+  const porCat = {};
+  for (const id of getRevItems(tokenDoc)) {
+    const e = buscarEntrada(actor, id);
+    if (e) (porCat[e.cat] ??= []).push(e);
+  }
+  const titulos = { ataque: "Ataques", habilidade: "Habilidades / Poderes", magia: "Magias", outro: "Outras características", pericia: "Perícias" };
+  const blocos = Object.keys(CATEGORIAS).filter(c => porCat[c]).map(c => `<h4>${titulos[c]}</h4><ul>${porCat[c].map(htmlEntrada).join("")}</ul>`).join("");
+  return `${linhas ? `<table>${linhas}</table>` : ""}${blocos}${notas ? `<p><b>Notas:</b> ${esc(notas)}</p>` : ""}`;
 }
 
 async function verInformacoes(tokenOrUuid) {
@@ -274,38 +400,50 @@ async function verInformacoes(tokenOrUuid) {
     title: `O que se sabe: ${tokenDoc.name}`,
     content: `<div class="t20-ident-info">${htmlConhecido(tokenDoc)}</div>`,
     buttons: { ok: { label: "Fechar" } }
-  }, { width: 380 }).render(true);
+  }, { width: 420 }).render(true);
 }
 
 /* ------------------------------------------------------------------ */
-/* Modal do mestre: revelar/ocultar qualquer campo + notas             */
+/* Modal do mestre: revelar/ocultar qualquer campo, item + notas       */
 /* ------------------------------------------------------------------ */
 function editorMestre(tokenDoc) {
   tokenDoc ??= canvas.tokens.controlled[0]?.document ?? game.user.targets.first()?.document;
   if (!tokenDoc) return ui.notifications.warn("Selecione um token.");
+  const actor = tokenDoc.actor;
   const rev = new Set(getRevealed(tokenDoc));
+  const revItems = new Set(getRevItems(tokenDoc));
   const checks = Object.entries(CAMPOS).map(([k, c]) => `
-    <label title="${esc(c.get(tokenDoc.actor) ?? "não encontrado")}"><input type="checkbox" name="${k}" ${rev.has(k) ? "checked" : ""}> ${c.label}
-      <small>(${esc(c.get(tokenDoc.actor) ?? "?")})</small></label>`).join("");
+    <label><input type="checkbox" name="${k}" ${rev.has(k) ? "checked" : ""}> ${c.label}
+      <small>(${esc(c.get(actor) ?? "?")})</small></label>`).join("");
+  const titulos = { ataque: "Ataques", habilidade: "Habilidades / Poderes", magia: "Magias", outro: "Outras características", pericia: "Perícias" };
+  const itens = Object.keys(CATEGORIAS).map(cat => {
+    const es = entradasCategoria(actor, cat);
+    if (!es.length) return "";
+    return `<h4>${titulos[cat]}</h4><div class="t20-ident-grid">${es.map(e => `
+      <label title="${esc(e.detalhe)}"><input type="checkbox" data-item="${esc(e.id)}" ${revItems.has(e.id) ? "checked" : ""}> ${esc(e.nome)}</label>`).join("")}</div>`;
+  }).join("");
   new Dialog({
     title: `Revelar aos jogadores: ${tokenDoc.name}`,
-    content: `<form class="t20-ident-form"><div class="t20-ident-grid">${checks}</div>
-      <label>Notas visíveis aos jogadores (fraquezas, habilidades, informação falsa...):</label>
+    content: `<form class="t20-ident-form" style="max-height:70vh;overflow-y:auto">
+      <h4>Estatísticas</h4><div class="t20-ident-grid">${checks}</div>
+      ${itens}
+      <label>Notas visíveis aos jogadores (fraquezas, informação falsa...):</label>
       <textarea name="notas">${esc(getNotas(tokenDoc))}</textarea></form>`,
     buttons: {
       ok: {
         icon: '<i class="fas fa-save"></i>', label: "Salvar",
         callback: html => {
           const el = toEl(html);
-          const keys = [...el.querySelectorAll("input[type=checkbox]:checked")].map(i => i.name);
+          const keys = [...el.querySelectorAll("input[type=checkbox][name]:checked")].map(i => i.name);
+          const items = [...el.querySelectorAll("input[type=checkbox][data-item]:checked")].map(i => i.dataset.item);
           const notas = el.querySelector("textarea[name=notas]").value.trim();
-          aplicarRevelacao({ tokenUuid: tokenDoc.uuid, keys, notas, userId: game.user.id, substituir: true });
+          aplicarRevelacao({ tokenUuid: tokenDoc.uuid, keys, items, notas, userId: game.user.id, substituir: true });
         }
       },
       cancel: { label: "Cancelar" }
     },
     default: "ok"
-  }, { width: 520 }).render(true);
+  }, { width: 560 }).render(true);
 }
 
 /* ------------------------------------------------------------------ */
@@ -316,14 +454,14 @@ function mostrarTooltip(token, hovered) {
   tooltip ??= Object.assign(document.createElement("div"), { id: "t20-ident-tooltip" });
   if (!tooltip.isConnected) {
     Object.assign(tooltip.style, {
-      position: "fixed", zIndex: 100, pointerEvents: "none", maxWidth: "280px",
+      position: "fixed", zIndex: 100, pointerEvents: "none", maxWidth: "340px", maxHeight: "60vh", overflow: "hidden",
       background: "rgba(0,0,0,.85)", color: "#eee", padding: "6px 8px", borderRadius: "5px",
       border: "1px solid #c9a227", fontSize: "12px", display: "none"
     });
     document.body.appendChild(tooltip);
   }
   const doc = token.document;
-  const tem = getRevealed(doc).length || getNotas(doc);
+  const tem = temAlgo(doc);
   if (!hovered || !tem || !game.settings.get(MOD, "tooltip")) { tooltip.style.display = "none"; return; }
   tooltip.innerHTML = `<div class="t20-ident-info"><b>${esc(doc.name)}</b>${htmlConhecido(doc)}</div>`;
   const b = token.bounds ?? { right: token.x + token.w, y: token.y };
@@ -356,7 +494,7 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
-  game.modules.get(MOD).api = { identificar, verInformacoes, editorMestre, CAMPOS };
+  game.modules.get(MOD).api = { identificar, verInformacoes, editorMestre, CAMPOS, CATEGORIAS };
   game.socket.on(SOCKET, data => {
     if (data?.type === "revelar" && isResponsibleGM()) aplicarRevelacao(data);
   });
@@ -393,7 +531,7 @@ Hooks.on("renderTokenHUD", (hud, html) => {
   if (!col) return;
   const doc = hud.object?.document ?? hud.document;
   const btn = document.createElement("div");
-  btn.className = `control-icon t20-ident-hud ${getRevealed(doc).length ? "revealed" : ""}`;
+  btn.className = `control-icon t20-ident-hud ${temAlgo(doc) ? "revealed" : ""}`;
   btn.dataset.tooltip = game.user.isGM ? "Revelar informações (Identificar Criatura)" : "Informações conhecidas";
   btn.innerHTML = `<i class="fas fa-book-open"></i>`;
   btn.addEventListener("click", ev => { ev.preventDefault(); game.user.isGM ? editorMestre(doc) : verInformacoes(doc); });

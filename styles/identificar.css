@@ -10,3 +10,6 @@
 .t20-ident-chat .sucesso { color: #1a7a1a; }
 .t20-ident-chat .falha { color: #a01010; }
 .control-icon.t20-ident-hud.revealed { color: #ffd34d; }
+.t20-ident-form h4, .t20-ident-info h4 { margin: 8px 0 2px; border-bottom: 1px solid #c9a22780; }
+.t20-ident-info ul { margin: 2px 0; padding-left: 16px; }
+.t20-ident-info li small { opacity: .85; }
