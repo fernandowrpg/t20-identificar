@@ -39,6 +39,17 @@ const num = v => {
 };
 const TIPOS_CRIATURA = { ani: "Animal", con: "Construto", esp: "Espírito", hum: "Humanoide", mon: "Monstro", mor: "Morto-vivo" };
 const TAMANHOS = { min: "Minúsculo", peq: "Pequeno", med: "Médio", gra: "Grande", eno: "Enorme", col: "Colossal" };
+const CONDICOES = {
+  abalado: "abalado", agarrado: "agarrado", alquebrado: "alquebrado", apavorado: "apavorado", atordoado: "atordoado",
+  caido: "caído", cego: "cego", confuso: "confuso", debilitado: "debilitado", desprevenido: "desprevenido",
+  doente: "doença", enjoado: "enjoado", enredado: "enredado", envenenado: "veneno", esmorecido: "esmorecido",
+  exausto: "exausto", fascinado: "fascinado", fatigado: "fatigado", fraco: "fraco", frustrado: "frustrado",
+  imovel: "imóvel", inconsciente: "inconsciente", indefeso: "indefeso", lento: "lento", metamorfose: "metamorfose",
+  ofuscado: "ofuscado", paralisado: "paralisado", pasmo: "pasmo", petrificado: "petrificado", sangrando: "sangramento",
+  surdo: "surdo", surpreendido: "surpreendido", vulneravel: "vulnerável", adivinhacao: "adivinhação",
+  mental: "efeitos mentais", medo: "medo", sono: "sono", veneno: "veneno", doenca: "doença", critico: "acertos críticos",
+  movimento: "efeitos de movimento", liberdade: "efeitos de movimento", cansaco: "cansaço", atordoamento: "atordoamento"
+};
 const SENTIDOS = { escuro: "visão no escuro", penumbra: "visão na penumbra", cegas: "percepção às cegas", faro: "faro" };
 const perVal = v => (v && typeof v === "object") ? (Number(v.value) || Number(v.outros) || 0) : (Number(v) || 0);
 const ATRIBUTOS = { for: "For", des: "Des", con: "Con", int: "Int", sab: "Sab", car: "Car" };
@@ -95,11 +106,30 @@ const CAMPOS = {
                        const val = num(v);
                        if (val > 0) rd.push(`${nome} ${val}`);
                      }
-                     if (imu.length) partes.push(`Imune: ${imu.join(", ")}`);
+                     if (imu.length) partes.push(`__IMU__${imu.join(", ")}`);
                      if (vul.length) partes.push(`Vulnerável: ${vul.join(", ")}`);
                      if (rd.length && !txt) partes.push(`RD: ${rd.join(", ")}`);
                    }
-                   return partes.join(" · ") || undefined;
+                   // Imunidade a condições/efeitos (system.tracos.ic): ex. metamorfose, adivinhação
+                   const ic = first(a, ["system.tracos.ic", "system.tracos.imunidades", "system.tracos.ci"]);
+                   if (ic && typeof ic === "object") {
+                     const lista = [...(ic.value ?? []).map(x => CONDICOES[x] ?? x),
+                       ...String(ic.custom ?? "").split(/[;,]/).map(x => x.trim()).filter(Boolean)];
+                     if (lista.length) partes.push(`__IMU__${lista.join(", ")}`);
+                   } else if (typeof ic === "string" && ic.trim()) partes.push(`__IMU__${ic.trim()}`);
+                   // Imunidades descritas em poderes/habilidades (ex.: "imune a efeitos de movimento")
+                   for (const it of a.items ?? []) {
+                     if (!TIPOS_HABILIDADE.includes(it.type)) continue;
+                     const desc = textoLimpo(first(it, ["system.description.value"]), 5000);
+                     for (const m of desc.matchAll(/imun(?:e|es|idade)\s+(?:a|à|ao|aos|às)\s+([^.;()]+)/gi)) {
+                       const frase = m[1].trim().replace(/\s+e\s+/g, ", ");
+                       if (frase && frase.length < 80) partes.push(`__IMU__${frase}`);
+                     }
+                   }
+                   const imunes = [...new Set(partes.filter(x => x.startsWith("__IMU__")).flatMap(x => x.slice(7).split(/,\s*/)).map(x => x.trim()).filter(Boolean))];
+                   const resto = partes.filter(x => !x.startsWith("__IMU__"));
+                   if (imunes.length) resto.push(`Imune a: ${imunes.join(", ")}`);
+                   return resto.join(" · ") || undefined;
                  } },
   percepcao:   { label: "Percepção / Sentidos", get: a => {
                    const p = pericia(a, "perc");
