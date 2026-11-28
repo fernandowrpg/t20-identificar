@@ -130,9 +130,21 @@ const fmt = v => (v === undefined ? "<span class='vazio'>não encontrado na fich
 const esc = s => foundry.utils.escapeHTML?.(String(s ?? "")) ?? String(s ?? "");
 const toEl = html => (html instanceof HTMLElement ? html : html?.[0]);
 
-const getRevealed = tokenDoc => tokenDoc?.getFlag(MOD, "revealed") ?? [];
-const getNotas = tokenDoc => tokenDoc?.getFlag(MOD, "notas") ?? "";
-const getRevItems = tokenDoc => tokenDoc?.getFlag(MOD, "revealedItems") ?? [];
+/**
+ * O conhecimento fica salvo na ficha BASE da criatura (ator do mundo), então vale
+ * para todos os tokens dela, em qualquer cena, e é visto por todos os jogadores.
+ * (Versões antigas salvavam no token; isso continua sendo lido.)
+ */
+const armazem = tokenDoc => tokenDoc?.baseActor ?? game.actors?.get(tokenDoc?.actorId) ?? tokenDoc;
+const lerFlag = (tokenDoc, k, def) => {
+  const base = armazem(tokenDoc)?.getFlag?.(MOD, k);
+  const tok = tokenDoc?.getFlag?.(MOD, k);
+  if (Array.isArray(def)) return [...new Set([...(base ?? []), ...(tok ?? [])])];
+  return base || tok || def;
+};
+const getRevealed = tokenDoc => lerFlag(tokenDoc, "revealed", []);
+const getNotas = tokenDoc => lerFlag(tokenDoc, "notas", "");
+const getRevItems = tokenDoc => lerFlag(tokenDoc, "revealedItems", []);
 
 /* ------------------------------------------------------------------ */
 /* Categorias de itens/habilidades da ameaça.                          */
@@ -451,7 +463,10 @@ async function aplicarRevelacao({ tokenUuid, keys = [], cats = {}, items, livre 
   const notasAntes = getNotas(tokenDoc);
   const update = { [`flags.${MOD}.revealed`]: novas, [`flags.${MOD}.revealedItems`]: novosItems };
   if (notas !== undefined) update[`flags.${MOD}.notas`] = notas;
-  await tokenDoc.update(update);
+  const alvo = armazem(tokenDoc);
+  await alvo.update(update);
+  // migra/limpa dados antigos salvos direto no token
+  if (alvo !== tokenDoc && tokenDoc.flags?.[MOD]) await tokenDoc.update({ [`flags.-=${MOD}`]: null });
 
   const adicionadas = novas.filter(k => !antes.includes(k));
   const itensNovos = novosItems.filter(id => !antesItems.includes(id)).map(id => buscarEntrada(actor, id)).filter(Boolean);
@@ -630,6 +645,10 @@ Hooks.once("ready", () => {
 
 Hooks.on("hoverToken", mostrarTooltip);
 Hooks.on("canvasPan", () => { if (tooltip) tooltip.style.display = "none"; });
+Hooks.on("updateActor", (actor, change) => {
+  const hov = canvas.tokens?.hover;
+  if (foundry.utils.hasProperty(change, `flags.${MOD}`) && hov && armazem(hov.document) === actor) mostrarTooltip(hov, true);
+});
 Hooks.on("updateToken", (doc, change) => {
   if (foundry.utils.hasProperty(change, `flags.${MOD}`) && canvas.tokens.hover?.document === doc) mostrarTooltip(doc.object, true);
 });
