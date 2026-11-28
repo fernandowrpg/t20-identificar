@@ -1,0 +1,12 @@
+.t20-ident-form .t20-ident-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; margin: 6px 0; }
+.t20-ident-form label { display: flex; align-items: center; gap: 6px; }
+.t20-ident-form .t20-ident-count { font-weight: bold; margin-bottom: 4px; }
+.t20-ident-form .t20-ident-count.over { color: #b00; }
+.t20-ident-form textarea { width: 100%; min-height: 60px; }
+.t20-ident-info table { width: 100%; }
+.t20-ident-info th { text-align: left; width: 45%; }
+.t20-ident-info .vazio { font-style: italic; opacity: .7; }
+.t20-ident-chat .resultado { font-size: 1.1em; font-weight: bold; }
+.t20-ident-chat .sucesso { color: #1a7a1a; }
+.t20-ident-chat .falha { color: #a01010; }
+.control-icon.t20-ident-hud.revealed { color: #ffd34d; }
