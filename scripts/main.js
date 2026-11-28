@@ -126,6 +126,11 @@ const CAMPOS = {
                        if (frase && frase.length < 80) partes.push(`__IMU__${frase}`);
                      }
                    }
+                   // Imunidades padrão do tipo de criatura (configuráveis nas opções do módulo)
+                   const tipoCri = first(a, ["system.detalhes.tipo"]);
+                   if (tipoCri && TIPOS_CRIATURA[tipoCri]) {
+                     try { const pad = game.settings.get(MOD, `imunidades.${tipoCri}`); if (pad?.trim()) partes.push(`__IMU__${pad.trim()}`); } catch (e) {}
+                   }
                    const imunes = [...new Set(partes.filter(x => x.startsWith("__IMU__")).flatMap(x => x.slice(7).split(/,\s*/)).map(x => x.trim()).filter(Boolean))];
                    const resto = partes.filter(x => !x.startsWith("__IMU__"));
                    if (imunes.length) resto.push(`Imune a: ${imunes.join(", ")}`);
@@ -678,6 +683,19 @@ Hooks.once("init", () => {
     name: "Mostrar a CD aos jogadores", hint: "Se desmarcado, a CD (e portanto o ND) só aparece para o mestre.",
     scope: "world", config: true, type: Boolean, default: false
   });
+  // Imunidades padrão por tipo (Tormenta20). Editáveis pelo mestre; deixe vazio para nenhuma.
+  const PADRAO = {
+    mor: "cansaço, efeitos metabólicos, trevas, veneno",
+    con: "cansaço, efeitos metabólicos, veneno",
+    ani: "", esp: "", hum: "", mon: ""
+  };
+  for (const [k, v] of Object.entries(PADRAO)) {
+    game.settings.register(MOD, `imunidades.${k}`, {
+      name: `Imunidades padrão: ${TIPOS_CRIATURA[k]}`,
+      hint: "Separadas por vírgula. Somadas às imunidades da ficha no campo Resistências/Imunidades.",
+      scope: "world", config: true, type: String, default: v
+    });
+  }
   game.settings.register(MOD, "tooltip", {
     name: "Tooltip ao passar o mouse", hint: "Mostra as informações reveladas ao passar o mouse sobre o token.",
     scope: "client", config: true, type: Boolean, default: true
